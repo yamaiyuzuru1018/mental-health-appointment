@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>心理健康预约系统</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f6fa;color:#243041;font:16px/1.55 system-ui,sans-serif}
+main{width:min(1020px,100% - 32px);margin:34px auto}h1{margin:0;font-size:clamp(28px,6vw,44px)}h2{font-size:21px;margin:0 0 12px}
+header,nav,form,.actions{display:flex;align-items:end;gap:8px;flex-wrap:wrap}header{justify-content:space-between;align-items:center}
+section,article{padding:16px;margin:14px 0;background:white;border:1px solid #d7e3ef;border-radius:12px}article{background:#fbfdff}
+label{display:grid;gap:4px}input,button,select,textarea{font:inherit;color:inherit;background:white;border:1px solid #a1b5ca;border-radius:7px;padding:7px 10px}
+textarea{resize:vertical;max-width:100%}button{cursor:pointer}button:disabled{opacity:.55;cursor:default}
+.primary,button[aria-current=true]{background:#2b507b;color:white;border-color:#2b507b}
+.answer{display:flex;align-items:center;gap:6px}fieldset{width:100%;border:1px solid #d7e3ef;border-radius:8px}
+p[role=status]{min-height:24px}.error{color:#9d283b}pre{font:inherit;white-space:pre-wrap;overflow-wrap:anywhere}
+[v-cloak]{display:none}
+</style>
+<main id="app" v-cloak>
+  <header>
+    <h1>心理健康预约系统</h1>
+    <label>演示昵称<input v-model.trim="nickname" maxlength="80" placeholder="使用虚构昵称" :disabled="busy" @change="changeNickname"></label>
+  </header>
+  <p>本地教学演示。知识问答仅记录答题成绩，预约记录不会发送给医生。请使用虚构资料。</p>
+  <nav aria-label="功能模块">
+    <button v-for="(label,key) in tabs" :key="key" :aria-current="String(active===key)" :disabled="busy" @click="switchTab(key)">{{label}}</button>
+  </nav>
+  <p role="status" :class="{error:failed}">{{message}}</p>
+  <section v-if="module">
+    <h2>{{editing?'编辑':'新增'}} · {{tabs[active]}}</h2>
+    <form @submit.prevent="save">
+      <label v-for="f in module" :key="f.key">{{f.label}}
+        <select v-if="f.key==='category_id'" v-model="draft[f.key]" required>
+          <option value="" disabled>请选择</option>
+          <option v-for="row in data.categories" :key="row.id" :value="row.id">{{row.name}}</option>
+        </select>
+        <select v-else-if="f.key==='correct_option'" v-model="draft[f.key]" required>
+          <option value="" disabled>请选择</option><option v-for="answer in options" :key="answer">{{answer}}</option>
+        </select>
+        <textarea v-else-if="f.multiline" v-model.trim="draft[f.key]" :maxlength="f.max" required></textarea>
+        <input v-else v-model.trim="draft[f.key]" :maxlength="f.max" required>
+      </label>
+      <button class="primary" :disabled="busy">{{editing?'保存':'添加'}}</button>
+      <button v-if="editing" type="button" :disabled="busy" @click="reset">取消</button>
+    </form>
+  </section>
+  <section v-if="module">
+    <h2>{{tabs[active]}}列表</h2>
+    <p v-if="!data[active].length">暂无记录</p>
+    <article v-for="row in data[active]" :key="row.id">
+      <strong>{{heading(row)}}</strong>
+      <pre v-for="f in module.filter(field=>!['name','title','prompt'].includes(field.key))" :key="f.key">{{f.label}} {{display(row,f.key)}}</pre>
+      <div class="actions">
+        <button :disabled="busy" @click="edit(row)">编辑</button><button :disabled="busy" @click="remove(row)">删除</button>
+        <button v-if="active==='papers'" :disabled="busy" @click="openPaper(row,'compose')">组卷</button>
+        <button v-if="active==='papers'" :disabled="busy" class="primary" @click="openPaper(row,'test')">开始答题</button>
+        <button v-if="active==='doctors'" :disabled="busy" @click="bookDoctor(row)">预约该医生</button>
+      </div>
+    </article>
+  </section>
+  <section v-if="active==='papers' && paper">
+    <h2>{{paper.title}} · {{mode==='compose'?'组卷':'知识问答'}}</h2>
+    <template v-if="mode==='compose'">
+      <form @submit.prevent="addQuestion">
+        <label>选题<select v-model="questionId" required>
+          <option value="" disabled>请选择</option><option v-for="row in availableQuestions" :value="row.id" :key="row.id">{{row.prompt}}</option>
+        </select></label>
+        <button :disabled="busy">加入试卷</button>
+      </form>
+      <p v-for="row in paperQuestions" :key="row.id">{{row.prompt}} <button :disabled="busy" @click="unlink(row)">移除</button></p>
+    </template>
+    <form v-else @submit.prevent="submitTest">
+      <p v-if="!paperQuestions.length">试卷暂无题目。</p>
+      <fieldset v-for="row in paperQuestions" :key="row.id">
+        <legend>{{row.prompt}}</legend>
+        <label v-for="answer in options" :key="answer" class="answer">
+          <input type="radio" :name="'question-'+row.id" :value="answer" v-model="answers[row.id]" required>
+          {{answer}} · {{row['option_'+answer.toLowerCase()]}}
+        </label>
+      </fieldset>
+      <button v-if="paperQuestions.length" class="primary" :disabled="busy">提交答案</button>
+    </form>
+  </section>
+  <section v-if="active==='attempts'">
+    <h2>测试记录</h2>
+    <p v-if="!attempts.length">当前昵称暂无测试记录</p>
+    <p v-for="row in attempts" :key="row.id">{{row.title}} · {{row.score}} / {{row.total}} 题答对 · {{row.submitted_at}}</p>
+  </section>
+  <section v-if="active==='appointments'">
+    <h2>医生预约</h2>
+    <form @submit.prevent="book">
+      <label>医生<select v-model="booking.doctorId" required>
+        <option value="" disabled>请选择</option><option v-for="row in data.doctors" :key="row.id" :value="row.id">{{row.name}} · {{row.specialty}}</option>
+      </select></label>
+      <label>日期<input type="date" v-model="booking.visitOn" required></label>
+      <label>时段<select v-model="booking.slot" required>
+        <option value="" disabled>请选择</option><option v-for="slot in slots" :key="slot">{{slot}}</option>
+      </select></label>
+      <button class="primary" :disabled="busy">提交预约</button>
+    </form>
+    <p v-if="!appointments.length">当前昵称暂无预约</p>
+    <article v-for="row in appointments" :key="row.id">
+      <strong>{{row.name}} · {{row.visit_on}} {{row.slot}}</strong>
+      <p>{{states[row.status]}}</p>
+      <div v-if="row.status==='BOOKED'" class="actions">
+        <button :disabled="busy" @click="endBooking(row,'cancel')">取消预约</button>
+        <button :disabled="busy" @click="endBooking(row,'complete')">确认完成</button>
+      </div>
+    </article>
+  </section>
+  <section v-if="active==='feedback'">
+    <h2>反馈信息</h2>
+    <form @submit.prevent="addFeedback">
+      <label>问题或建议<textarea v-model.trim="feedbackText" maxlength="1000" required></textarea></label>
+      <button class="primary" :disabled="busy">提交反馈</button>
+    </form>
+    <article v-for="row in feedback" :key="row.id">
+      <strong>{{row.nickname}}</strong><pre>{{row.content}}</pre><p v-if="row.reply">处理回复 {{row.reply}}</p>
+      <button v-if="replyId!==row.id" :disabled="busy" @click="replyId=row.id;replyText=row.reply||''">回复</button>
+      <form v-else @submit.prevent="saveReply">
+        <label>回复内容<textarea v-model.trim="replyText" maxlength="1000" required></textarea></label>
+        <button :disabled="busy">保存回复</button><button type="button" @click="replyId=null">取消</button>
+      </form>
+    </article>
+  </section>
+</main>
+<script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+<script>
+const f=(key,label,max,multiline=false)=>({key,label,max,multiline});
+const name=f('name','名称',120),category=f('category_id','分类'),title=f('title','标题',150);
+const fields={
+  categories:[name],
+  questions:[category,f('prompt','题目',500,true),...['A','B','C','D'].map(letter=>f('option_'+letter.toLowerCase(),'选项 '+letter,300)),f('correct_option','正确选项')],
+  papers:[title,f('description','试卷说明',1000,true)],
+  doctors:[name,f('specialty','方向',150),f('introduction','简介',1000,true)],
+  articles:[category,title,f('content','宣传正文',6000,true)],
+};
+const emptyBooking=()=>({doctorId:'',visitOn:'',slot:''});
+Vue.createApp({
+  data:()=>({fields,options:['A','B','C','D'],states:{BOOKED:'已预约',CANCELLED:'已取消',COMPLETED:'已完成'},
+    tabs:{articles:'心理健康宣传',categories:'分类信息',questions:'题库信息',papers:'试卷信息',attempts:'测试记录',doctors:'医生信息',appointments:'医生预约',feedback:'反馈信息'},
+    active:'articles',data:Object.fromEntries(Object.keys(fields).map(key=>[key,[]])),nickname:'',
+    editing:null,draft:{},paper:null,mode:'',paperQuestions:[],answers:{},questionId:'',attempts:[],
+    booking:emptyBooking(),slots:[],appointments:[],feedback:[],feedbackText:'',replyId:null,replyText:'',message:'',busy:false,failed:false}),
+  computed:{
+    module(){return this.fields[this.active];},
+    availableQuestions(){return this.data.questions.filter(row=>!this.paperQuestions.some(item=>item.id===row.id));},
+  },
+  mounted(){this.reset();this.run(this.load);},
+  methods:{
+    async api(path,method='GET',body){
+      const reply=await fetch('/api/'+path,{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+      if(!reply.ok){const problem=await reply.json().catch(()=>({}));throw Error(problem.error||'请求失败（HTTP '+reply.status+'）');}
+      if(reply.headers.get('content-type')?.includes('application/json'))return reply.json();
+    },
+    async run(action){
+      if(this.busy)return;
+      this.busy=true;this.failed=false;this.message='';
+      try{await action();}catch(e){this.failed=true;this.message=e.message;}finally{this.busy=false;}
+    },
+    async load(){
+      const keys=Object.keys(fields);
+      const records=await Promise.all(keys.map(key=>this.api(key)));
+      keys.forEach((key,index)=>this.data[key]=records[index]);
+      [this.slots,this.feedback]=await Promise.all([this.api('slots'),this.api('feedback')]);
+      if(this.paper){
+        this.paper=this.data.papers.find(row=>row.id===this.paper.id)||null;
+        if(this.paper)await this.loadQuestions();
+      }
+      await this.loadPersonal();
+    },
+    query(){return '?nickname='+encodeURIComponent(this.nickname);},
+    async loadPersonal(){
+      [this.attempts,this.appointments]=this.nickname?await Promise.all([
+        this.api('attempts'+this.query()),this.api('appointments'+this.query())]):[[],[]];
+    },
+    changeNickname(){this.answers={};return this.run(this.loadPersonal);},
+    needName(){if(!this.nickname)throw Error('请先填写演示昵称');},
+    heading(row){return row.name||row.title||row.prompt;},
+    display(row,key){return key==='category_id'?(this.data.categories.find(c=>c.id===row[key])?.name||row[key]):row[key];},
+    reset(){this.editing=null;this.draft=Object.fromEntries((this.module||[]).map(f=>[f.key,'']));},
+    switchTab(key){this.active=key;this.message='';this.paper=null;this.reset();},
+    edit(row){this.editing=row.id;this.draft=Object.fromEntries(this.module.map(f=>[f.key,row[f.key]]));},
+    save(){return this.run(async()=>{
+      await this.api(this.active+(this.editing?'/'+this.editing:''),this.editing?'PUT':'POST',this.draft);
+      this.reset();await this.load();this.message='已保存';
+    });},
+    remove(row){
+      if(!confirm('确认删除该记录？'))return;
+      return this.run(async()=>{await this.api(this.active+'/'+row.id,'DELETE');this.reset();await this.load();this.message='已删除';});
+    },
+    async loadQuestions(){this.paperQuestions=await this.api('papers/'+this.paper.id+'/questions');this.answers={};},
+    openPaper(row,mode){return this.run(async()=>{
+      if(mode==='test')this.needName();
+      this.paper=row;this.mode=mode;this.questionId='';await this.loadQuestions();
+    });},
+    addQuestion(){return this.run(async()=>{
+      await this.api('papers/'+this.paper.id+'/questions','POST',{questionId:this.questionId});
+      this.questionId='';await this.loadQuestions();this.message='已加入试卷';
+    });},
+    unlink(row){return this.run(async()=>{
+      await this.api('papers/'+this.paper.id+'/questions/'+row.id,'DELETE');await this.loadQuestions();this.message='已移除试题';
+    });},
+    submitTest(){return this.run(async()=>{
+      this.needName();
+      const result=await this.api('papers/'+this.paper.id+'/submit','POST',{nickname:this.nickname,answers:this.answers});
+      this.switchTab('attempts');await this.loadPersonal();this.message='答对 '+result.score+' / '+result.total+' 题';
+    });},
+    bookDoctor(row){this.switchTab('appointments');this.booking={...emptyBooking(),doctorId:row.id};},
+    book(){return this.run(async()=>{
+      this.needName();await this.api('appointments','POST',{...this.booking,nickname:this.nickname});
+      this.booking=emptyBooking();await this.loadPersonal();this.message='预约记录已保存';
+    });},
+    endBooking(row,action){return this.run(async()=>{
+      if(!confirm(action==='cancel'?'确认取消预约？':'确认记录为已完成？'))return;
+      await this.api('appointments/'+row.id+'/'+action+this.query(),'POST');await this.loadPersonal();this.message='预约状态已更新';
+    });},
+    addFeedback(){return this.run(async()=>{
+      this.needName();await this.api('feedback','POST',{nickname:this.nickname,content:this.feedbackText});
+      this.feedbackText='';this.feedback=await this.api('feedback');this.message='反馈已保存';
+    });},
+    saveReply(){return this.run(async()=>{
+      await this.api('feedback/'+this.replyId+'/reply','POST',{reply:this.replyText});
+      this.replyId=null;this.feedback=await this.api('feedback');this.message='回复已保存';
+    });},
+  },
+}).mount('#app');
+</script>
+</html>
